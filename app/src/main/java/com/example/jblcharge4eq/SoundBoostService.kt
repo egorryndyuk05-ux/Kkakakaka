@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.os.Build
@@ -23,19 +24,39 @@ class SoundBoostService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        initAudioEffects()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 releaseAudioEffects()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        stopForeground(true)
+                    }
+                } catch (_: Exception) {
+                }
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_START, ACTION_UPDATE, null -> {
-                startForeground(NOTIFICATION_ID, buildNotification())
+                try {
+                    val notification = buildNotification()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
+                } catch (_: Exception) {
+                }
+
                 val bass = intent?.getIntExtra(EXTRA_BASS, 650) ?: 650
                 val lowMillibels = intent?.getIntExtra(EXTRA_LOW, 400) ?: 400
                 val highMillibels = intent?.getIntExtra(EXTRA_HIGH, 300) ?: 300
@@ -45,30 +66,33 @@ class SoundBoostService : Service() {
         return START_STICKY
     }
 
-    private fun initAudioEffects() {
-        try {
-            bassBoost = BassBoost(0, 0).apply {
-                enabled = true
+    private fun ensureEffectsCreated() {
+        if (bassBoost == null) {
+            try {
+                bassBoost = BassBoost(0, 0)
+            } catch (_: Exception) {
+                bassBoost = null
             }
-        } catch (_: Exception) {
-            bassBoost = null
         }
-
-        try {
-            equalizer = Equalizer(0, 0).apply {
-                enabled = true
+        if (equalizer == null) {
+            try {
+                equalizer = Equalizer(0, 0)
+            } catch (_: Exception) {
+                equalizer = null
             }
-        } catch (_: Exception) {
-            equalizer = null
         }
     }
 
     private fun applyEffects(bassStrength: Int, lowMillibels: Int, highMillibels: Int) {
+        ensureEffectsCreated()
+
         bassBoost?.let { bb ->
             try {
-                bb.enabled = true
-                val clamped = bassStrength.coerceIn(0, 1000).toShort()
-                bb.setStrength(clamped)
+                if (bb.strengthSupported) {
+                    bb.enabled = true
+                    val clamped = bassStrength.coerceIn(0, 1000).toShort()
+                    bb.setStrength(clamped)
+                }
             } catch (_: Exception) {
             }
         }
@@ -78,8 +102,9 @@ class SoundBoostService : Service() {
                 eq.enabled = true
                 val bands = eq.numberOfBands
                 if (bands > 0) {
-                    val minLevel = eq.bandLevelRange[0].toInt()
-                    val maxLevel = eq.bandLevelRange[1].toInt()
+                    val range = eq.bandLevelRange
+                    val minLevel = range[0].toInt()
+                    val maxLevel = range[1].toInt()
                     val lowTarget = lowMillibels.coerceIn(minLevel, maxLevel).toShort()
                     val highTarget = highMillibels.coerceIn(minLevel, maxLevel).toShort()
 
@@ -111,13 +136,16 @@ class SoundBoostService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "JBL Charge 4 EQ",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(channel)
+            try {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "JBL Charge 4 EQ",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.createNotificationChannel(channel)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -132,7 +160,7 @@ class SoundBoostService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("JBL Charge 4 EQ")
-            .setContentText("Аудиоэффекты активны в фоне")
+            .setContentText("Аудиоэффекты активны")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
